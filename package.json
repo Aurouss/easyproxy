@@ -1,0 +1,39 @@
+{
+  "name": "easyproxy",
+  "version": "0.1.0",
+  "description": "Headless mihomo control plane: TUI + CLI for Linux without a graphical desktop",
+  "type": "module",
+  "os": ["linux"],
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "easyeproxy": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "dev": "tsx src/cli.ts",
+    "tui": "tsx src/tui/index.tsx",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@inkjs/ui": "^2.0.0",
+    "commander": "^15.1.0",
+    "ink": "^6.8.0",
+    "react": "^19.0.0",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
+    "ink-testing-library": "^4.0.0",
+    "tsx": "^4.23.16",
+    "typescript": "5.9",
+    "vitest": "^3.2.7"
+  }
+}
