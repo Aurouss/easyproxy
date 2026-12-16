@@ -119,7 +119,7 @@ program
       );
     }
     if (kernel) {
-      console.log(`  内核     : v${kernel.version}${kernel.meta ? ' Meta' : ''} · ${kernel.path}${kernel.managed ? ' · 自维护' : ''}`);
+      console.log(`  内核     : v${kernel.version}${kernel.meta ? ' Meta' : ''} · ${kernel.path}${kernel.managed ? ' · 自维护' : kernel.bundled ? ' · 内置' : ''}`);
     }
   });
 
@@ -590,7 +590,7 @@ serviceCmd
 
 // ---------------- kernel ----------------
 
-const kernelCmd = program.command('kernel').description('内核管理（version|check|update|rollback）').option('--json', '输出 JSON');
+const kernelCmd = program.command('kernel').description('内核管理（version|check|update|rollback|install-bundled）').option('--json', '输出 JSON');
 
 function kernelManager(): KernelManager {
   return new KernelManager({ root: dataRoot() });
@@ -638,7 +638,7 @@ kernelCmd
     if (!info) return fail('✗ 找不到 mihomo 内核二进制');
     if (o.json) return jsonOut(info);
     console.log(`● 内核 v${info.version}${info.meta ? ' (Meta)' : ''}`);
-    console.log(`  路径 : ${info.path}${info.managed ? ' · 自维护' : ''}`);
+    console.log(`  路径 : ${info.path}${info.managed ? ' · 自维护' : info.bundled ? ' · 内置' : ''}`);
     if (info.size) console.log(`  大小 : ${(info.size / 1024 / 1024).toFixed(1)} MB`);
     if (info.sha256) console.log(`  sha  : ${info.sha256}`);
     if (info.backupVersion) console.log(`  备份 : v${info.backupVersion}`);
@@ -737,6 +737,27 @@ kernelCmd
       const info = await kernelManager().rollback();
       if (o.json) return jsonOut(info);
       console.log(`✓ 已回滚到 v${info.version}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (o.json) {
+        jsonOut({ error: msg });
+        process.exitCode = 1;
+        return;
+      }
+      fail('✗ ' + msg);
+    }
+  });
+
+kernelCmd
+  .command('install-bundled')
+  .description('安装仓库内置 mihomo 内核（vendor/kernel/mihomo）到自维护目录，旧版保留 .bak')
+  .action(async () => {
+    const o = kernelCmd.opts<{ json?: boolean }>();
+    try {
+      const info = await kernelManager().installBundled();
+      if (o.json) return jsonOut(info);
+      console.log(`✓ 已安装内置内核 v${info.version}${info.backupVersion ? `（旧版 v${info.backupVersion} 已备份 .bak）` : ''}`);
+      console.log(`  路径 : ${info.path}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (o.json) {

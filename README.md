@@ -28,7 +28,7 @@ node -v    # 需 >= v20
 | 依赖 | 用途 | 安装 |
 |---|---|---|
 | Node.js ≥ 20 + npm | 运行 `easyeproxy` | 系统包管理器 / nvm |
-| mihomo 内核二进制 | 实际代理内核 | `easyeproxy kernel update` 自动下载；或复用系统已有 mihomo |
+| mihomo 内核二进制 | 实际代理内核 | 仓库内置 `vendor/kernel/mihomo`（v1.19.33），安装后自动适配；也可 `easyeproxy kernel update` 升级，或复用系统已有 mihomo |
 | systemd | 服务托管（可选） | 系统自带（headless 默认 `multi-user.target`） |
 | `ss`（iproute2） | 端口冲突检测（可选） | 系统自带 |
 
@@ -38,8 +38,8 @@ node -v    # 需 >= v20
 # 1. 进入项目目录
 cd easyproxy
 
-# 2. 安装依赖（NODE_ENV=production 环境下需显式带 dev 依赖）
-npm install            # 若报 devDependencies 缺失：NODE_ENV=development npm install --include=dev
+# 2. 安装依赖（NODE_ENV=production 环境下需显式带 dev 依赖，否则 build 报 tsc: not found）
+npm install --include=dev
 
 # 3. 编译到 dist/（bin: easyeproxy -> dist/cli.js）
 npm run build
@@ -85,6 +85,7 @@ sudo easyeproxy config apply                             # 写 /etc/mihomo/confi
 sudo easyeproxy service restart                          # 重启 systemd 服务
 easyeproxy proxy use '<组>' '<节点>'                      # 切节点
 easyeproxy kernel update                                 # 下载 + SHA256 + 安装（旧版 .bak）
+easyeproxy kernel install-bundled                        # 安装仓库内置内核（vendor/kernel/mihomo）
 easyeproxy schedule timer --interval 1440 --write /tmp/u # 生成订阅自动更新 systemd timer
 ```
 

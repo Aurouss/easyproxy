@@ -11,7 +11,9 @@
     "easyeproxy": "./dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "vendor/kernel",
+    "scripts/postinstall.js"
   ],
   "scripts": {
     "dev": "tsx src/cli.ts",
@@ -19,7 +21,8 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "postinstall": "node ./scripts/postinstall.js"
   },
   "dependencies": {
     "@inkjs/ui": "^2.0.0",

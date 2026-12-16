@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { appDataDir } from './paths.js';
 import { KERNEL_CANDIDATES } from './validate.js';
@@ -17,6 +18,8 @@ export interface KernelInfo {
   sha256?: string;
   /** 是否从 easyProxy 自维护目录（~/.local/share/easyProxy/kernel）解析 */
   managed: boolean;
+  /** 是否来自仓库内置内核（vendor/kernel/mihomo） */
+  bundled?: boolean;
   /** 若有 .bak 备份，其版本 */
   backupVersion?: string;
 }
@@ -47,6 +50,15 @@ export function kernelDir(root?: string): string {
 export function managedKernelPath(root?: string, variant: 'gz' | 'compatible' = 'gz'): string {
   // 自维护目录固定文件名：mihomo（带 gvisor）或 mihomo-compatible
   return path.join(kernelDir(root), variant === 'compatible' ? 'mihomo-compatible' : 'mihomo');
+}
+
+/**
+ * 仓库内置内核路径：`<repo>/vendor/kernel/mihomo`（linux-amd64，带 gvisor）。
+ * 源码运行时从 src/core/kernel.ts 向上两级；编译产物 dist/core/kernel.js 同样向上两级。
+ */
+export function bundledKernelPath(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(here, '..', '..', 'vendor', 'kernel', 'mihomo');
 }
 
 /** 解析版本号 vX.Y.Z → 可比较的数组，支持 -alpha.N / 前缀。 */
@@ -99,6 +111,10 @@ export interface KernelManagerOptions {
   customPath?: string;
   /** 允许复用系统已有 verge-mihomo / mihomo（默认 true） */
   reuseSystem?: boolean;
+  /** 允许使用仓库内置内核 vendor/kernel/mihomo（默认 true） */
+  useBundled?: boolean;
+  /** 覆盖内置内核路径（便于测试注入） */
+  bundledPath?: string;
   /** HTTP fetch 实现（便于测试注入） */
   fetchImpl?: typeof fetch;
   /** 覆盖候选二进制路径（便于测试注入） */
@@ -113,6 +129,8 @@ export class KernelManager {
   readonly root: string;
   private readonly customPath?: string;
   private readonly reuseSystem: boolean;
+  private readonly useBundled: boolean;
+  private readonly bundledPath?: string;
   private readonly fetchImpl: typeof fetch;
   private readonly candidates: string[];
 
@@ -120,20 +138,36 @@ export class KernelManager {
     this.root = opts.root ?? appDataDir();
     this.customPath = opts.customPath;
     this.reuseSystem = opts.reuseSystem ?? true;
+    this.useBundled = opts.useBundled ?? true;
+    this.bundledPath = opts.bundledPath;
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.candidates = opts.candidates ?? KERNEL_CANDIDATES;
   }
 
-  /** 候选路径按优先级排列：自定义 > 自维护目录 > 系统候选。 */
-  private candidateList(): Array<{ path: string; managed: boolean }> {
-    const list: Array<{ path: string; managed: boolean }> = [];
-    if (this.customPath) list.push({ path: this.customPath, managed: false });
-    list.push({ path: managedKernelPath(this.root, 'gz'), managed: true });
-    list.push({ path: managedKernelPath(this.root, 'compatible'), managed: true });
+  /** 候选路径按优先级排列：自定义 > 自维护目录 > 系统候选 > 仓库内置内核。 */
+  private candidateList(): Array<{ path: string; managed: boolean; bundled: boolean }> {
+    const list: Array<{ path: string; managed: boolean; bundled: boolean }> = [];
+    if (this.customPath) list.push({ path: this.customPath, managed: false, bundled: false });
+    list.push({ path: managedKernelPath(this.root, 'gz'), managed: true, bundled: false });
+    list.push({ path: managedKernelPath(this.root, 'compatible'), managed: true, bundled: false });
     if (this.reuseSystem) {
-      for (const p of this.candidates) list.push({ path: p, managed: false });
+      for (const p of this.candidates) list.push({ path: p, managed: false, bundled: false });
+    }
+    if (this.useBundled) {
+      list.push({ path: this.bundledPath ?? bundledKernelPath(), managed: false, bundled: true });
     }
     return list;
+  }
+
+  /** 内置内核是否可用（存在且可执行）。 */
+  bundledAvailable(): boolean {
+    const p = this.bundledPath ?? bundledKernelPath();
+    try {
+      fs.accessSync(p, fs.constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** 定位可用内核二进制。 */
@@ -156,7 +190,8 @@ export class KernelManager {
     const ver = await readKernelVersion(bin);
     if (!ver) return null;
     const managed = bin === managedKernelPath(this.root, 'gz') || bin === managedKernelPath(this.root, 'compatible');
-    const info: KernelInfo = { version: ver.version, meta: ver.meta, path: bin, managed };
+    const bundled = bin === (this.bundledPath ?? bundledKernelPath());
+    const info: KernelInfo = { version: ver.version, meta: ver.meta, path: bin, managed, bundled };
     try {
       const st = fs.statSync(bin);
       info.size = st.size;
@@ -353,6 +388,16 @@ export class KernelManager {
     const info = await this.current();
     if (!info) throw new Error('回滚后无法读取内核信息');
     return info;
+  }
+
+  /**
+   * 安装仓库内置内核（vendor/kernel/mihomo）到自维护目录，旧内核保留为 .bak。
+   * 用于新机器首次使用或 `easyeproxy install` 后自动适配内置内核。
+   */
+  async installBundled(): Promise<KernelInfo> {
+    const src = this.bundledPath ?? bundledKernelPath();
+    if (!fs.existsSync(src)) throw new Error(`找不到内置内核: ${src}`);
+    return this.install(src);
   }
 
   /** 是否有 .bak 备份。 */

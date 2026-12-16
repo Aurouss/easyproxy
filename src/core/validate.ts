@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 import { systemDir } from './paths.js';
@@ -13,9 +14,15 @@ export const KERNEL_CANDIDATES = [
   '/usr/bin/verge-mihomo-alpha',
 ];
 
+/** 仓库内置内核（vendor/kernel/mihomo），与 KernelManager 的 bundledKernelPath 对应。 */
+function bundledCandidate(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(here, '..', '..', 'vendor', 'kernel', 'mihomo');
+}
+
 /** 解析可用的 mihomo 二进制路径。 */
 export function findKernelBinary(explicit?: string): string | null {
-  const list = explicit ? [explicit, ...KERNEL_CANDIDATES] : KERNEL_CANDIDATES;
+  const list = explicit ? [explicit, ...KERNEL_CANDIDATES, bundledCandidate()] : [...KERNEL_CANDIDATES, bundledCandidate()];
   for (const p of list) {
     try {
       fs.accessSync(p, fs.constants.X_OK);

@@ -194,7 +194,7 @@ export function Kernel({ ctx, theme, focused }: KernelProps): React.ReactElement
             {info ? (
               <>
                 <Text bold color={theme.primary}>v{info.version}</Text>
-                <Text color={theme.dim}> {info.meta ? 'Meta' : ''} {info.managed ? '· 自维护' : '· 系统复用'}</Text>
+                <Text color={theme.dim}> {info.meta ? 'Meta' : ''} {info.managed ? '· 自维护' : info.bundled ? '· 内置' : '· 系统复用'}</Text>
                 <Text color={theme.dim}>路径: {info.path}</Text>
                 {info.size && <Text color={theme.dim}>大小: {(info.size / 1024 / 1024).toFixed(1)} MB</Text>}
                 {info.sha256 && <Text color={theme.dim}>sha: {info.sha256.slice(0, 24)}…</Text>}
