@@ -6,8 +6,9 @@ import type { AppContext } from '../data.js';
 import type { Theme } from '../theme.js';
 import { Panel } from '../components/Shell.js';
 import { useKey } from '../hooks/useKey.js';
-import { KernelManager, type KernelInfo } from '../../core/kernel.js';
+import { KernelManager, managedKernelPath, type KernelInfo } from '../../core/kernel.js';
 import { cacheDir } from '../../core/paths.js';
+import { ServiceManager } from '../../core/service.js';
 
 export interface KernelProps {
   ctx: AppContext;
@@ -21,6 +22,15 @@ type UpdateState =
   | { kind: 'available'; latest: string; current: string | null; url: string; sha256?: string; hasUpdate: boolean }
   | { kind: 'error'; message: string };
 
+type InstallPhase =
+  | { kind: 'idle' }
+  | { kind: 'starting' }
+  | { kind: 'downloading' }
+  | { kind: 'verifying' }
+  | { kind: 'installing' }
+  | { kind: 'done'; version: string; backupVersion?: string }
+  | { kind: 'error'; message: string };
+
 export function Kernel({ ctx, theme, focused }: KernelProps): React.ReactElement {
   const [info, setInfo] = useState<KernelInfo | null>(null);
   const [update, setUpdate] = useState<UpdateState>({ kind: 'idle' });
@@ -28,6 +38,8 @@ export function Kernel({ ctx, theme, focused }: KernelProps): React.ReactElement
   const [log, setLog] = useState<string[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<InstallPhase>({ kind: 'idle' });
+  const [restart, setRestart] = useState<{ kind: 'idle' } | { kind: 'restarting' } | { kind: 'done' } | { kind: 'error'; message: string }>({ kind: 'idle' });
 
   const refresh = (): void => {
     void ctx.kernelInfo().then(setInfo);
@@ -56,10 +68,12 @@ export function Kernel({ ctx, theme, focused }: KernelProps): React.ReactElement
       return;
     }
     setBusy(true);
+    setPhase({ kind: 'starting' });
     try {
       const r = await ctx.checkKernelUpdate();
       if ('error' in r) throw new Error(r.error);
       if (!r.hasUpdate) {
+        setPhase({ kind: 'idle' });
         setMessage(`已是最新: v${r.latest}`);
         return;
       }
@@ -68,25 +82,65 @@ export function Kernel({ ctx, theme, focused }: KernelProps): React.ReactElement
       mkdirSync(tmpDir, { recursive: true });
       const gz = path.join(tmpDir, 'kernel-download.gz');
       const bin = path.join(tmpDir, 'kernel-download');
+      setPhase({ kind: 'downloading' });
       await ctx.kernel.download(r.url, gz);
       if (r.sha256) {
+        setPhase({ kind: 'verifying' });
         const ok = await ctx.kernel.verify(gz, r.sha256);
         if (!ok) throw new Error('SHA256 校验失败');
         addLog('✓ SHA256 校验通过');
       }
       await KernelManager.gunzipFile(gz, bin);
-      await ctx.kernel.install(bin);
-      addLog(`✓ 已安装 v${r.latest}`);
-      setMessage(`已更新到 v${r.latest}`);
+      setPhase({ kind: 'installing' });
+      const installed = await ctx.kernel.install(bin);
+      addLog(`✓ 已安装 v${installed.version}（旧版 ${installed.backupVersion ? `v${installed.backupVersion} ` : ''}已备份 .bak）`);
+      setPhase({ kind: 'done', version: installed.version, backupVersion: installed.backupVersion });
+      setUpdate({ kind: 'available', latest: installed.version, current: installed.version, url: r.url, sha256: r.sha256, hasUpdate: false });
+      setMessage(`✓ 安装完成 v${installed.version}（替换磁盘二进制，需重启服务后生效）`);
       rmSync(gz, { force: true });
       rmSync(bin, { force: true });
       refresh();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      setPhase({ kind: 'error', message: msg });
       setMessage(`✗ ${msg}`);
       addLog(`更新失败: ${msg}`);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const restartService = async (): Promise<void> => {
+    if (restart.kind === 'restarting') return;
+    setRestart({ kind: 'restarting' });
+    try {
+      // 若服务单元仍指向非自维护内核（如系统复用的 /usr/bin/verge-mihomo），先把 ExecStart 切到自维护内核
+      const managed = managedKernelPath(ctx.dataRoot);
+      const st = await ctx.service.status().catch(() => null);
+      if (st && st.activeState !== 'unknown' && st.execStart && st.execStart !== managed && info?.managed) {
+        const oldArgs = (st.execArgv ?? st.execStart.trim().split(/\s+/)).slice(1);
+        try {
+          await ctx.service.setExecBinary(managed, oldArgs);
+        } catch {
+          // 非 root：改用 sudo 重试
+          await new ServiceManager({ sudo: true, serviceName: ctx.service.name }).setExecBinary(managed, oldArgs);
+        }
+        addLog(`✓ 已把服务 ExecStart 指向 ${managed}`);
+      }
+      try {
+        await ctx.service.restart();
+      } catch {
+        await new ServiceManager({ sudo: true, serviceName: ctx.service.name }).restart();
+      }
+      setRestart({ kind: 'done' });
+      setMessage('✓ 已重启 mihomo 服务，重启后将用新内核运行');
+      addLog('✓ 已重启 mihomo 服务');
+      refresh();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRestart({ kind: 'error', message: msg });
+      setMessage(`✗ 重启失败: ${msg}`);
+      addLog(`重启服务失败: ${msg}`);
     }
   };
 
@@ -117,6 +171,7 @@ export function Kernel({ ctx, theme, focused }: KernelProps): React.ReactElement
     (input) => {
       if (input === 'c') void check();
       else if (input === 'u') void install();
+      else if (input === 's') void restartService();
       else if (input === 'r') void rollback();
       else if (input === 'a') toggleAutoUpdate();
       else if (input === 'f') {
@@ -160,7 +215,21 @@ export function Kernel({ ctx, theme, focused }: KernelProps): React.ReactElement
                 {update.sha256 && <Text color={theme.dim}>sha256: {update.sha256.slice(0, 24)}…</Text>}
               </>
             )}
-            {busy && <Text color={theme.warn}>下载/安装中...</Text>}
+            {phase.kind === 'starting' && <Text color={theme.warn}>检查更新中...</Text>}
+            {phase.kind === 'downloading' && <Text color={theme.warn}>下载中...</Text>}
+            {phase.kind === 'verifying' && <Text color={theme.warn}>校验 SHA256...</Text>}
+            {phase.kind === 'installing' && <Text color={theme.warn}>安装中...</Text>}
+            {phase.kind === 'done' && (
+              <>
+                <Text color={theme.good}>✓ 安装完成 v{phase.version}{phase.backupVersion ? `（旧版 v${phase.backupVersion} 备份 .bak）` : ''}</Text>
+                <Text color={theme.warn}>磁盘二进制已替换；运行中的 mihomo 仍是旧版，需重启服务后生效（按 s 重启）</Text>
+              </>
+            )}
+            {phase.kind === 'error' && <Text color={theme.bad}>✗ 安装失败: {phase.message}</Text>}
+            {restart.kind === 'restarting' && <Text color={theme.warn}>正在重启 mihomo 服务...</Text>}
+            {restart.kind === 'done' && <Text color={theme.good}>✓ 已重启 mihomo 服务，新内核已生效</Text>}
+            {restart.kind === 'error' && <Text color={theme.bad}>✗ 重启失败: {restart.message}</Text>}
+            {busy && phase.kind !== 'done' && <Text color={theme.warn}>下载/安装中...</Text>}
           </Panel>
         </Box>
         <Box flexDirection="column" flexGrow={1}>
@@ -172,6 +241,7 @@ export function Kernel({ ctx, theme, focused }: KernelProps): React.ReactElement
           <Panel theme={theme} title="维护操作">
             <Text>c 检查更新</Text>
             <Text>u 下载并安装最新版</Text>
+            <Text>s 重启 mihomo 服务（使新内核生效）</Text>
             <Text>r 回滚到上一版 (.bak)</Text>
             <Text>a 切换自动更新</Text>
             <Text>f 刷新内核信息</Text>

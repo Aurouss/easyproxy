@@ -14,8 +14,10 @@ export interface ServiceStatus {
   /** 是否已 enable（开机自启） */
   enabled: boolean;
   mainPid?: number;
-  /** ExecStart 的命令行（从 unit 解析） */
+  /** ExecStart 的命令行（从 unit 解析，仅二进制路径） */
   execStart?: string;
+  /** ExecStart 的完整 argv（含 -d/-f 等参数） */
+  execArgv?: string[];
   /** 最近的日志行（失败时用于提示） */
   recentLogs?: string;
 }
@@ -63,6 +65,22 @@ export interface ExecResult {
   code: number;
   stdout: string;
   stderr: string;
+}
+
+/**
+ * 从 `systemctl show -p ExecStart` 的 `{ path=... ; argv[]=... -d /etc/mihomo -f ... }`
+ * 提取完整 argv（含参数）。无 argv 时退化为 path。
+ */
+export function parseExecStartArgv(prop: string | undefined | null): string[] | undefined {
+  if (!prop) return undefined;
+  const argvMatch = /argv\[\]=([^;]+?)(?:\s*;\s|---|$)/.exec(prop);
+  if (argvMatch) {
+    const argv = argvMatch[1]!.trim().split(/\s+/).filter(Boolean);
+    if (argv.length > 0) return argv;
+  }
+  const pathMatch = /path=([^\s;]+)/.exec(prop);
+  if (pathMatch) return [pathMatch[1]!];
+  return undefined;
 }
 
 /** 可注入的命令执行器（便于测试）。默认是真实的 systemctl 调用。 */
@@ -133,9 +151,8 @@ export class ServiceManager {
     const enabled = /enabled/i.test(enabledRes.stdout.trim() + enabledRes.stderr.trim());
     const mainPidRaw = props.get('MainPID') ?? '0';
     const mainPid = Number(mainPidRaw) || 0;
-    const execStartProp = props.get('ExecStart');
-    const execMatch = execStartProp ? /path=([^;\s]+).*?argv\[\]=([^;\s]+)/.exec(execStartProp) : null;
-    const execStart = execMatch ? (execMatch[2] ?? execMatch[1]) : undefined;
+    const execArgv = parseExecStartArgv(props.get('ExecStart'));
+    const execStart = execArgv?.[0];
     const result: ServiceStatus = {
       name: this.name,
       activeState: loadState === 'not-found' ? 'unknown' : activeState,
@@ -143,6 +160,7 @@ export class ServiceManager {
       enabled,
       execStart,
     };
+    if (execArgv && execArgv.length > 1) result.execArgv = execArgv;
     if (mainPid > 0) result.mainPid = mainPid;
     if (result.activeState !== 'active') {
       result.recentLogs = await this.recentLogs(5);
@@ -189,6 +207,59 @@ export class ServiceManager {
   async daemonReload(): Promise<void> {
     const r = await this.run(['daemon-reload']);
     if (r.code !== 0) throw new Error(`daemon-reload 失败: ${(r.stderr || r.stdout).trim()}`);
+  }
+
+  /** 获取服务单元文件路径（systemctl show -p FragmentPath）。 */
+  async fragmentPath(): Promise<string | null> {
+    const r = await this.run(['show', this.name, '--no-pager', '-p', 'FragmentPath']);
+    const m = /^FragmentPath=(.+)$/m.exec(r.stdout);
+    const p = m?.[1]?.trim();
+    return p ? p : null;
+  }
+
+  /**
+   * 把服务单元的 ExecStart 指向指定的内核二进制（保留原有参数，如 -d /etc/mihomo -f ...）。
+   * 原单元备份为 `<unit>.bak`，写入后 daemon-reload；需要 root 权限时用 `sudo tee`。
+   */
+  async setExecBinary(binary: string, args: string[] = []): Promise<void> {
+    const unitPath = (await this.fragmentPath()) ?? `/etc/systemd/system/${this.name}.service`;
+    const readRes = await this.execFn(this.sudo ? 'sudo' : 'cat', this.sudo ? ['cat', unitPath] : [unitPath]);
+    if (readRes.code !== 0) throw new Error(`读取服务单元失败 (${unitPath}): ${(readRes.stderr || readRes.stdout).trim()}`);
+    const original = readRes.stdout;
+    const execLine = `ExecStart=${[binary, ...args].join(' ')}`;
+    const lines = original.split('\n');
+    let replaced = false;
+    const nextLines = lines.map((line) => {
+      if (!replaced && /^\s*ExecStart\s*=/.test(line)) {
+        replaced = true;
+        return execLine;
+      }
+      return line;
+    });
+    if (!replaced) nextLines.push(execLine);
+    const next = nextLines.join('\n');
+    // 备份旧单元
+    const bakPath = `${unitPath}.bak`;
+    const bakRes = this.sudo
+      ? await this.execFn('sudo', ['cp', unitPath, bakPath])
+      : await this.execFn('cp', [unitPath, bakPath]);
+    if (bakRes.code !== 0) throw new Error(`备份服务单元失败: ${(bakRes.stderr || bakRes.stdout).trim()}`);
+    // 写入新单元
+    const writeError = await this.writeUnitFile(unitPath, next);
+    if (writeError) throw writeError;
+    await this.daemonReload();
+  }
+
+  /** 写入单元文件内容（sudo 场景走 sudo tee，通过 sh -c 传入内容）。 */
+  private async writeUnitFile(unitPath: string, content: string): Promise<Error | null> {
+    // 用 base64 避免引号/换行转义问题
+    const b64 = Buffer.from(content, 'utf8').toString('base64');
+    const script = `printf %s ${b64} | base64 -d | tee ${unitPath} >/dev/null`;
+    const r = this.sudo
+      ? await this.execFn('sudo', ['sh', '-c', script])
+      : await this.execFn('sh', ['-c', script]);
+    if (r.code !== 0) return new Error(`写入服务单元失败: ${(r.stderr || r.stdout).trim()}`);
+    return null;
   }
 
   /** systemd 当前默认启动目标（headless 应为 multi-user.target）。 */

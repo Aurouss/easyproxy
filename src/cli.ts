@@ -596,6 +596,39 @@ function kernelManager(): KernelManager {
   return new KernelManager({ root: dataRoot() });
 }
 
+/** 把 systemd 单元的 ExecStart 指向给定内核（保留 -d/-f 等原有参数）；失败不致命，返回是否成功。 */
+async function switchServiceExecToKernel(binPath: string, opts: { service?: string; sudo?: boolean }): Promise<boolean> {
+  try {
+    const sm = new ServiceManager({ sudo: opts.sudo, serviceName: opts.service });
+    const st = await sm.status().catch(() => null);
+    if (!st || st.activeState === 'unknown') return false;
+    if (st.execStart === binPath) return true;
+    const args = execArgsForKernel(binPath, st.execArgv ?? st.execStart);
+    await sm.setExecBinary(binPath, args);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function restartServiceForKernel(opts: { service?: string; sudo?: boolean }): Promise<boolean> {
+  try {
+    const sm = new ServiceManager({ sudo: opts.sudo, serviceName: opts.service });
+    await sm.restart();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 根据当前 ExecStart 的 argv 推断要传给新二进制的参数（剔除旧二进制路径本身）。 */
+function execArgsForKernel(_newBin: string, oldExecStart: string | string[] | undefined): string[] {
+  // 典型：/usr/bin/verge-mihomo -d /etc/mihomo -f /etc/mihomo/config.yaml
+  if (!oldExecStart) return [];
+  const parts = Array.isArray(oldExecStart) ? oldExecStart : oldExecStart.trim().split(/\s+/);
+  return parts.slice(1).filter(Boolean);
+}
+
 kernelCmd
   .command('version')
   .description('显示当前内核版本与路径')
@@ -637,8 +670,12 @@ kernelCmd
 
 kernelCmd
   .command('update')
-  .description('下载并安装最新内核（保留上一版 .bak）')
-  .action(async () => {
+  .description('下载并安装最新内核（保留上一版 .bak）；可选切换服务指向并重启')
+  .option('--service <name>', '服务名，默认 mihomo')
+  .option('--sudo', '通过 sudo 修改服务单元/重启（非 root 场景）')
+  .option('--restart', '安装后把服务 ExecStart 指向自维护内核并重启服务')
+  .option('--no-switch-service', '不改写 systemd 单元的 ExecStart')
+  .action(async (opts: { service?: string; sudo?: boolean; restart?: boolean; switchService?: boolean }) => {
     const o = kernelCmd.opts<{ json?: boolean }>();
     const km = kernelManager();
     try {
@@ -649,6 +686,7 @@ kernelCmd
         return;
       }
       const tmp = mkdtempSync(join(tmpdir(), 'easyproxy-kernel-'));
+      let info: Awaited<ReturnType<KernelManager['install']>>;
       try {
         const gzPath = join(tmp, 'kernel.gz');
         const binPath = join(tmp, 'kernel');
@@ -658,12 +696,27 @@ kernelCmd
           if (!ok) throw new Error(`SHA256 校验失败 (v${r.latest})`);
         }
         await KernelManager.gunzipFile(gzPath, binPath);
-        const info = await km.install(binPath);
-        if (o.json) return jsonOut({ updated: true, version: info.version, path: info.path, backupVersion: info.backupVersion });
-        console.log(`✓ 已更新到 v${info.version}${info.backupVersion ? `（旧版 v${info.backupVersion} 已备份 .bak）` : ''}`);
+        info = await km.install(binPath);
       } finally {
         rmSync(tmp, { recursive: true, force: true });
       }
+      const switchService = opts.switchService !== false;
+      const serviceSwitched = switchService ? await switchServiceExecToKernel(info.path, opts) : false;
+      const restarted = opts.restart ? await restartServiceForKernel(opts) : false;
+      if (o.json) {
+        return jsonOut({
+          updated: true,
+          version: info.version,
+          path: info.path,
+          backupVersion: info.backupVersion,
+          serviceSwitched,
+          restarted,
+        });
+      }
+      console.log(`✓ 已更新到 v${info.version}${info.backupVersion ? `（旧版 v${info.backupVersion} 已备份 .bak）` : ''}`);
+      if (serviceSwitched) console.log(`✓ 已把服务 ${opts.service ?? 'mihomo'} 的 ExecStart 指向 ${info.path}`);
+      if (restarted) console.log(`✓ 已重启服务 ${opts.service ?? 'mihomo'}，新紗內核已生效`);
+      else console.log('● 磁盘二进制已替换；运行中的 mihomo 需重启后才用新内核（easyeproxy service restart）');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (o.json) {

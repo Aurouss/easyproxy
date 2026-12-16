@@ -53,22 +53,43 @@ export function App({ ctx, initialPage, openEditor }: AppProps): React.ReactElem
   useEffect(() => {
     if (!ctx.client) return;
     let alive = true;
-    void ctx.client
-      .version()
-      .then((v) => {
+    const refreshMeta = async (): Promise<void> => {
+      try {
+        const v = await ctx.client!.version();
         if (!alive) return;
         setVersion(v.version);
         setMeta(v.meta);
         setConnected(true);
-      })
-      .catch(() => setConnected(false));
-    void ctx.client.configs().then((c) => alive && setConfigs(c)).catch(() => {});
+      } catch {
+        if (alive) setConnected(false);
+      }
+      try {
+        const c = await ctx.client!.configs();
+        if (alive) setConfigs(c);
+      } catch {
+        /* ignore */
+      }
+    };
+    void refreshMeta();
+    // 内核可能被外部命令（service restart / kernel update）重启为新版本，定时刷新版本号
+    const timer = setInterval(() => void refreshMeta(), 5000);
     const off = ctx.onTraffic((s) => alive && setTraffic(s));
     return () => {
       alive = false;
+      clearInterval(timer);
       off();
     };
   }, [ctx]);
+
+  // 切换页面时立即刷新一次内核版本号，避免 restart 后仍显示旧版本
+  useEffect(() => {
+    if (!ctx.client) return;
+    void ctx.client.version().then((v) => {
+      setVersion(v.version);
+      setMeta(v.meta);
+      setConnected(true);
+    }).catch(() => {});
+  }, [ctx, page]);
 
   useKey((input, key) => {
     if (showHelp) {
