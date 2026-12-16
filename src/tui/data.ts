@@ -236,9 +236,9 @@ export class AppContext {
     return res;
   }
 
-  onLogs(cb: (line: LogLine) => void, onError?: (err: Error) => void): () => void {
+  onLogs(cb: (line: LogLine) => void, onError?: (err: Error) => void, onClose?: () => void): () => void {
     if (!this.client) return () => {};
-    return this.client.logs(cb, onError);
+    return this.client.logs(cb, onError, onClose);
   }
 
   onTraffic(cb: (s: TrafficSample) => void, onError?: (err: Error) => void): () => void {

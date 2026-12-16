@@ -5,6 +5,7 @@ import type { Theme } from '../theme.js';
 import { delayLevel, formatDelay, levelColor } from '../theme.js';
 import { Panel } from '../components/Shell.js';
 import { useKey, editTextAction } from '../hooks/useKey.js';
+import { windowRows } from '../window.js';
 import type { ProxyInfo } from '../../core/types.js';
 
 export interface ProxiesProps {
@@ -52,7 +53,8 @@ export function Proxies({ ctx, theme, focused }: ProxiesProps): React.ReactEleme
   const nodes = query
     ? nodesAll.filter((n) => n.toLowerCase().includes(query.toLowerCase()))
     : nodesAll;
-  const node = nodes[Math.min(nodeIdx, Math.max(0, nodes.length - 1))];
+  const activeNodeIdx = Math.min(nodeIdx, Math.max(0, nodes.length - 1));
+  const node = nodes[activeNodeIdx];
 
   const selectNode = (name: string): void => {
     if (!group) return;
@@ -160,8 +162,7 @@ export function Proxies({ ctx, theme, focused }: ProxiesProps): React.ReactEleme
             <Text bold color={theme.dim}>{'  '}节点{'                     '}类型{'        '}延迟{'          '}状态</Text>
           </Box>
           {nodes.length === 0 && <Text color={theme.dim}>{nodesAll.length === 0 ? '（无节点）' : '无匹配节点'}</Text>}
-          {nodes.slice(0, 14).map((name, i) => {
-            const active = i === Math.min(nodeIdx, nodes.length - 1);
+          {windowRows(nodes, activeNodeIdx, 14).map(({ item: name, active }) => {
             const p = proxies[name];
             const d = delays[name] ?? p?.history?.[p.history.length - 1]?.delay;
             const lv = delayLevel(d);

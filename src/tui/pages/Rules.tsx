@@ -4,6 +4,7 @@ import type { AppContext } from '../data.js';
 import type { Theme } from '../theme.js';
 import { Panel } from '../components/Shell.js';
 import { useKey, editTextAction } from '../hooks/useKey.js';
+import { windowRows } from '../window.js';
 import type { Rule } from '../../core/types.js';
 
 export interface RulesProps {
@@ -85,6 +86,7 @@ export function Rules({ ctx, theme, focused }: RulesProps): React.ReactElement {
     .filter(([k]) => !STAT_KEYS.includes(k))
     .reduce((s, [, v]) => s + v, 0);
   const filtered = useMemo(() => filterRules(rules, query, typeFilter), [rules, query, typeFilter]);
+  const activeIdx = Math.min(idx, Math.max(0, filtered.length - 1));
 
   useKey(
     (input, key) => {
@@ -155,12 +157,11 @@ export function Rules({ ctx, theme, focused }: RulesProps): React.ReactElement {
         <Box>
           <Text bold color={theme.dim}> {'#'} {'类型'.padEnd(14)} {'规则值'.padEnd(28)} {'目标'.padEnd(14)} 命中</Text>
         </Box>
-        {filtered.slice(0, 16).map((r, i) => {
-          const active = i === Math.min(idx, filtered.length - 1);
+        {windowRows(filtered, activeIdx, 16).map(({ item: r, index, active }) => {
           return (
-            <Box key={`${r.type}-${r.payload}-${i}`}>
+            <Box key={`${r.type}-${r.payload}-${index}`}>
               <Text color={active ? theme.primary : theme.dim}>{active ? '❯' : ' '} </Text>
-              <Text color={theme.dim}>{String(i + 1).padStart(3, ' ')} </Text>
+              <Text color={theme.dim}>{String(index + 1).padStart(3, ' ')} </Text>
               <Text color={theme.accent}>{String(r.type).padEnd(14, ' ')}</Text>
               <Text color={theme.text}>{String(r.payload).padEnd(28, ' ').slice(0, 28)}</Text>
               <Text color={theme.primary}>{String(r.proxy).padEnd(14, ' ').slice(0, 14)}</Text>

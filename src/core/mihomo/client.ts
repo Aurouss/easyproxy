@@ -130,14 +130,14 @@ export class MihomoClient {
   }
 
   /** 订阅日志流；返回关闭函数 */
-  logs(onLine: (line: LogLine) => void, onError?: (err: Error) => void): () => void {
+  logs(onLine: (line: LogLine) => void, onError?: (err: Error) => void, onClose?: () => void): () => void {
     const conn: WsConnection = this.wsStream('/logs', onError).subscribe((raw) => {
       try {
         onLine(JSON.parse(raw) as LogLine);
       } catch {
         /* 忽略无法解析的行 */
       }
-    });
+    }, onClose);
     return () => conn.close();
   }
 

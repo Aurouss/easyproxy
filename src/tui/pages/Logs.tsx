@@ -40,16 +40,42 @@ export function Logs({ ctx, theme, focused }: LogsProps): React.ReactElement {
   const [typing, setTyping] = useState(false);
   const [paused, setPaused] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [logError, setLogError] = useState<string | null>(null);
   const bufferRef = useRef<LogLine[]>([]);
   const pausedRef = useRef(false);
   pausedRef.current = paused;
 
   useEffect(() => {
-    const off = ctx.onLogs((line) => {
-      bufferRef.current = [...bufferRef.current, line].slice(-MAX_BUFFER);
-      if (!pausedRef.current) setLines(bufferRef.current);
-    });
-    return () => off();
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let off: (() => void) | null = null;
+    let attempt = 0;
+
+    const connect = (): void => {
+      off = ctx.onLogs(
+        (line) => {
+          attempt = 0;
+          setLogError(null);
+          bufferRef.current = [...bufferRef.current, line].slice(-MAX_BUFFER);
+          if (!pausedRef.current) setLines(bufferRef.current);
+        },
+        (err) => setLogError(err.message),
+        () => {
+          if (!alive) return;
+          const delay = Math.min(10000, 1000 * 2 ** attempt);
+          attempt += 1;
+          timer = setTimeout(() => {
+            if (alive) connect();
+          }, delay);
+        },
+      );
+    };
+    connect();
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+      off?.();
+    };
   }, [ctx]);
 
   const level = LEVELS[levelIdx] ?? 'all';
@@ -76,7 +102,7 @@ export function Logs({ ctx, theme, focused }: LogsProps): React.ReactElement {
         setLevelIdx((i) => LEVELS.indexOf('error'));
       } else if (input === 'a') {
         setLevelIdx(0);
-      } else if (key.tab) {
+      } else if (input === 'l') {
         setLevelIdx((i) => (i + 1) % LEVELS.length);
       } else if (input === 'p') {
         setPaused((p) => {
@@ -129,10 +155,19 @@ export function Logs({ ctx, theme, focused }: LogsProps): React.ReactElement {
             <Text color={theme.text}> {String(l.payload).slice(0, 90)}</Text>
           </Box>
         ))}
-        {filtered.length === 0 && <Text color={theme.dim}>{ctx.connected ? '等待日志...' : '未连接内核，无日志'}</Text>}
+        {filtered.length === 0 &&
+          (logError ? (
+            <Text color={theme.bad}>日志流连接失败：{logError}</Text>
+          ) : !ctx.connected ? (
+            <Text color={theme.dim}>未连接内核，无日志</Text>
+          ) : lines.length > 0 ? (
+            <Text color={theme.dim}>无匹配日志（当前过滤：{level}{keyword ? ` · 关键字「${keyword}」` : ''}）</Text>
+          ) : (
+            <Text color={theme.dim}>等待日志...</Text>
+          ))}
         <Box justifyContent="space-between">
           <Text color={paused ? theme.warn : theme.good}>{paused ? '⏸ 已暂停' : '● 实时流'}</Text>
-          <Text color={theme.dim}>/ 过滤 · w 仅警告 · e 仅错误 · a 全部 · p 暂停 · s 保存 · g 最新</Text>
+          <Text color={theme.dim}>/ 过滤 · w 仅警告 · e 仅错误 · a 全部 · l 级别 · p 暂停 · s 保存 · g 最新</Text>
         </Box>
         {message && <Text color={theme.good}>✓ {message}</Text>}
       </Panel>

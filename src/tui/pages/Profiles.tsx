@@ -7,6 +7,7 @@ import type { Theme } from '../theme.js';
 import type { ProfileItem } from '../../core/profiles/types.js';
 import { formatBytes, formatExpire } from '../../core/profiles/subscription.js';
 import { useKey, editTextAction } from '../hooks/useKey.js';
+import { windowRows } from '../window.js';
 
 export interface ProfilesProps {
   ctx: AppContext;
@@ -170,8 +171,7 @@ export function ProfilesView({ ctx, theme, focused }: ProfilesProps): React.Reac
           <Text bold>已导入配置</Text>
           <Text color={theme.dim}>{items.length} 个</Text>
           {items.length === 0 && <Text color={theme.dim}>暂无配置</Text>}
-          {items.slice(0, 8).map((it, i) => {
-            const active = i === Math.min(idx, items.length - 1);
+          {windowRows(items, Math.min(idx, Math.max(0, items.length - 1)), 8).map(({ item: it, active }) => {
             const isCur = it.uid === cur;
             return (
               <Box key={it.uid} flexDirection="column" marginTop={1}>

@@ -6,7 +6,7 @@ export interface WsConnection {
 }
 
 export interface WsStream {
-  subscribe(onMessage: (data: string) => void): WsConnection;
+  subscribe(onMessage: (data: string) => void, onClose?: () => void): WsConnection;
 }
 
 /**
@@ -18,12 +18,16 @@ class RawWsConnection implements WsConnection {
   private sock: import('node:net').Socket | null = null;
   private req: http.ClientRequest | null = null;
   private buffered: Buffer = Buffer.alloc(0);
+  private fragBuf: Buffer = Buffer.alloc(0);
   private closed = false;
+  private explicitClose = false;
   private readonly onError?: (err: Error) => void;
+  private readonly onClose?: () => void;
 
-  constructor(onMessage: (data: string) => void, onError?: (err: Error) => void) {
+  constructor(onMessage: (data: string) => void, onError?: (err: Error) => void, onClose?: () => void) {
     this.onMessage = onMessage;
     this.onError = onError;
+    this.onClose = onClose;
   }
 
   start(opts: http.RequestOptions): void {
@@ -99,9 +103,35 @@ class RawWsConnection implements WsConnection {
         this.cleanup();
         return;
       }
-      if ((opcode === 0x1 || opcode === 0x0) && fin) {
-        this.onMessage(data.toString('utf8'));
+      if (opcode === 0x9) {
+        this.sendFrame(0xa, data);
+        continue;
       }
+      if (opcode === 0x1 || opcode === 0x0) {
+        if (opcode === 0x1) this.fragBuf = Buffer.from(data);
+        else this.fragBuf = Buffer.concat([this.fragBuf, data]);
+        if (fin) {
+          const text = this.fragBuf.toString('utf8');
+          this.fragBuf = Buffer.alloc(0);
+          this.onMessage(text);
+        }
+      }
+    }
+  }
+
+  private sendFrame(opcode: number, payload: Buffer): void {
+    if (!this.sock || this.sock.destroyed) return;
+    const mask = randomBytes(4);
+    const header = Buffer.alloc(2 + 4);
+    header[0] = 0x80 | opcode;
+    header[1] = 0x80 | (payload.length & 0x7f);
+    mask.copy(header, 2);
+    const masked = Buffer.alloc(payload.length);
+    for (let i = 0; i < payload.length; i++) masked[i] = payload[i]! ^ mask[i % 4]!;
+    try {
+      this.sock.write(Buffer.concat([header, masked]));
+    } catch {
+      /* ignore */
     }
   }
 
@@ -118,9 +148,11 @@ class RawWsConnection implements WsConnection {
     } catch {
       /* ignore */
     }
+    if (!this.explicitClose) this.onClose?.();
   }
 
   close(): void {
+    this.explicitClose = true;
     this.cleanup();
   }
 }
@@ -136,8 +168,8 @@ export class WebSocketStream implements WsStream {
     this.onError = onError;
   }
 
-  subscribe(onMessage: (data: string) => void): WsConnection {
-    const conn = new RawWsConnection(onMessage, this.onError);
+  subscribe(onMessage: (data: string) => void, onClose?: () => void): WsConnection {
+    const conn = new RawWsConnection(onMessage, this.onError, onClose);
     conn.start({ ...this.opts, path: this.path, headers: this.opts.headers });
     return conn;
   }

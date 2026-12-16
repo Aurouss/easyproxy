@@ -96,7 +96,7 @@ export interface MihomoClient {
   closeConnection(id: string): Promise<void>;
   closeAllConnections(): Promise<void>;
   memory(): Promise<MemorySample>;
-  logs(onLine: (line: LogLine) => void, onError?: (err: Error) => void): () => void;
+  logs(onLine: (line: LogLine) => void, onError?: (err: Error) => void, onClose?: () => void): () => void;
   traffic(onSample: (sample: TrafficSample) => void, onError?: (err: Error) => void): () => void;
 }
 
